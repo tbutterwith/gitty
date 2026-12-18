@@ -139,7 +139,19 @@ final class UserDefaultsSnapshotStore: SnapshotStoring, @unchecked Sendable {
 @MainActor
 final class GittyViewModel: ObservableObject {
     @Published private(set) var pullRequests: [PullRequest] = []
-    @Published private(set) var isRefreshing = false
+    @Published private(set) var refreshStage: String?
+    @Published private(set) var diagnostics: DiagnosticLog
+    @Published private(set) var lastAttempt: Date?
+    @Published private(set) var failureSummary: String?
+    var isRefreshing: Bool { refreshStage != nil }
+    var refreshStatus: String {
+        if let refreshStage { return refreshStage }
+        if failureSummary != nil { return "Refresh failed" }
+        return lastRefreshed == nil ? "Waiting for first refresh" : "Up to date"
+    }
+
+    func clearDiagnostics() { diagnostics.clear() }
+
     @Published private(set) var errorMessage: String?
     @Published private(set) var needsGhInstallation = false
     @Published private(set) var lastRefreshed: Date?
@@ -162,8 +174,10 @@ final class GittyViewModel: ObservableObject {
         snapshots: any SnapshotStoring = UserDefaultsSnapshotStore(),
         acknowledgements: any AttentionAcknowledgementStoring = UserDefaultsAttentionAcknowledgementStore(),
         organizationFilters: any OrganizationFilterStoring = UserDefaultsOrganizationFilterStore(),
-        refreshIntervals: any RefreshIntervalStoring = UserDefaultsRefreshIntervalStore()
+        refreshIntervals: any RefreshIntervalStoring = UserDefaultsRefreshIntervalStore(),
+        diagnostics: DiagnosticLog = DiagnosticLog()
     ) {
+        self.diagnostics = diagnostics
         self.github = github
         self.notifications = notifications
         self.snapshots = snapshots
@@ -230,21 +244,29 @@ final class GittyViewModel: ObservableObject {
         let interval = refreshInterval
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refresh()
+                await self?.refresh(automatic: true)
                 try? await Task.sleep(for: .seconds(interval))
             }
         }
     }
 
-    func refresh() async {
+    func refresh(automatic: Bool = false) async {
         guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+        lastAttempt = .now
+        let start = ContinuousClock.now
+        let source = automatic ? "Automatic" : "Manual"
+        refreshStage = "Checking GitHub authentication"
+        diagnostics.record("\(source) refresh started. Checking GitHub authentication.")
+        defer { refreshStage = nil }
         do {
             try await github.validateAuthentication()
+            refreshStage = "Fetching pull requests"
+            diagnostics.record("Authenticated. Fetching pull requests.")
             let latest = try await github.fetchPullRequests()
             fetchedPullRequests = latest
             let visiblePullRequests = filteredPullRequests(latest, excluding: hiddenOrganizations)
+            refreshStage = "Checking notifications"
+            diagnostics.record("Fetched \(latest.count) PRs. Checking notifications.")
             await notifications.requestAuthorization()
             let currentSnapshot = NotificationSnapshot(pullRequests: visiblePullRequests)
             if let previousSnapshot = snapshots.load() {
@@ -256,7 +278,13 @@ final class GittyViewModel: ObservableObject {
             lastRefreshed = .now
             errorMessage = nil
             needsGhInstallation = false
+            failureSummary = nil
+            let elapsed = start.duration(to: .now).formatted(.units(allowed: [.seconds], fractionalPart: .show(length: 1)))
+            diagnostics.record("Refresh completed in \(elapsed). Showing \(visiblePullRequests.count) of \(latest.count) PRs.")
         } catch {
+            let summary = (error as? GhError)?.diagnosticSummary ?? "Unexpected refresh error."
+            failureSummary = summary
+            diagnostics.record("Refresh failed. \(summary)", isFailure: true)
             errorMessage = error.localizedDescription
             needsGhInstallation = (error as? GhError) == .executableUnavailable
         }

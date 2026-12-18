@@ -14,6 +14,7 @@ Gitty is a focused macOS menu-bar app for keeping up with GitHub pull requests: 
 - Uses a short, gentle chime for Gitty notifications.
 - Lets you acknowledge attention items; they return to their normal list and reappear only when something new changes.
 - Lets you hide an organisation's pull requests from Preferences.
+- Preferences → Diagnostics shows the current refresh stage, session timestamps and the last 100 refresh events across launches. Copy or clear the log there. Gitty saves event summaries locally without raw CLI output or PR titles.
 - Refreshes on launch and at a configurable one-, five-, or ten-minute interval, with a manual refresh action.
 - Opens PRs in your default browser. Click a PR to open it, or hold <kbd>⌃</kbd> or <kbd>⌘</kbd> to copy its link. Gitty dismisses the menu after either action.
 - Uses the locally installed `gh` CLI for every GitHub operation. Gitty never reads or stores a GitHub token.

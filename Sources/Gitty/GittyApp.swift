@@ -313,6 +313,16 @@ private struct GittySettingsView: View {
     }
 
     var body: some View {
+        TabView {
+            general
+                .tabItem { Label("General", systemImage: "gearshape") }
+            DiagnosticsView(viewModel: viewModel)
+                .tabItem { Label("Diagnostics", systemImage: "waveform.path.ecg") }
+        }
+        .frame(width: 520, height: 480)
+    }
+
+    private var general: some View {
         Form {
             Section("Organisation filters") {
                 Text("Hide pull requests from an organisation. Organisations are discovered from your open pull requests.")
@@ -367,7 +377,69 @@ private struct GittySettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 430)
-        .padding()
+    }
+}
+
+private struct DiagnosticsView: View {
+    @ObservedObject var viewModel: GittyViewModel
+
+    private var entries: [DiagnosticEntry] { viewModel.diagnostics.entries }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if viewModel.isRefreshing {
+                    ProgressView().controlSize(.small)
+                } else if viewModel.failureSummary != nil {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                } else if viewModel.lastRefreshed != nil {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                Text(viewModel.refreshStatus).font(.headline)
+                Spacer()
+                Button("Refresh Now") { Task { await viewModel.refresh() } }
+                    .disabled(viewModel.isRefreshing)
+            }
+            if let summary = viewModel.failureSummary, !viewModel.isRefreshing {
+                Text(summary).foregroundStyle(.secondary)
+            }
+            GroupBox {
+                VStack(spacing: 6) {
+                    LabeledContent("Last attempt", value: timestamp(viewModel.lastAttempt))
+                    LabeledContent("Last success", value: timestamp(viewModel.lastRefreshed))
+                    LabeledContent("Refresh interval", value: "\(Int(viewModel.refreshInterval / 60)) min")
+                    LabeledContent("Visible pull requests", value: viewModel.lastRefreshed == nil ? "—" : String(viewModel.pullRequests.count))
+                }
+                .padding(6)
+            }
+            HStack {
+                Text("Recent activity").font(.headline)
+                Spacer()
+                Button("Copy Log") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(entries.map(\.line).joined(separator: "\n"), forType: .string)
+                }
+                Button("Clear") { viewModel.clearDiagnostics() }
+            }
+            .disabled(entries.isEmpty)
+            List(entries) { entry in
+                Text(entry.line)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(entry.isFailure ? Color.red : Color.primary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .listStyle(.bordered)
+            .overlay {
+                if entries.isEmpty { Text("No recent activity").foregroundStyle(.secondary) }
+            }
+            Text("The last \(DiagnosticLog.limit) events are saved on this Mac, newest first.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20)
+    }
+
+    private func timestamp(_ date: Date?) -> String {
+        date?.formatted(date: .abbreviated, time: .standard) ?? "Never this session"
     }
 }
