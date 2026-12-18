@@ -191,19 +191,22 @@ final class GittyTests: XCTestCase {
         ))
     }
 
-    func testRefreshRequestsNotificationAuthorizationWhenASnapshotAlreadyExists() async {
+    @MainActor
+    func testRefreshRequestsNotificationAuthorizationWhenASnapshotAlreadyExists() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let old = makePullRequest(id: "1", failed: [], feedback: [], reviewRequested: false)
         let failed = makePullRequest(id: "1", failed: ["check-1"], feedback: [], reviewRequested: false)
         let notifications = RecordingNotificationDeliverer()
-        let viewModel = await MainActor.run {
-            GittyViewModel(
-                github: StaticGitHub(pullRequests: [failed]),
-                notifications: notifications,
-                snapshots: StaticSnapshotStore(snapshot: NotificationSnapshot(pullRequests: [old])),
-                acknowledgements: EmptyAcknowledgementStore(),
-                organizationFilters: EmptyOrganizationFilterStore()
-            )
-        }
+        let viewModel = GittyViewModel(
+            github: StaticGitHub(pullRequests: [failed]),
+            notifications: notifications,
+            snapshots: StaticSnapshotStore(snapshot: NotificationSnapshot(pullRequests: [old])),
+            acknowledgements: EmptyAcknowledgementStore(),
+            organizationFilters: EmptyOrganizationFilterStore(),
+            diagnostics: DiagnosticLog(defaults: defaults)
+        )
 
         await viewModel.refresh()
 
@@ -211,6 +214,50 @@ final class GittyTests: XCTestCase {
         let deliveredChanges = await notifications.deliveredChanges()
         XCTAssertEqual(authorizationRequests, 1)
         XCTAssertEqual(deliveredChanges.map(\.kind), [.ciFailure])
+    }
+
+    @MainActor
+    func testRefreshDiagnosticsAndRecovery() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let runner = StubRunner(outputs: [
+            CommandOutput(stdout: Data(), stderr: Data("private-token".utf8), exitCode: 1)
+        ])
+        let failed = GittyViewModel(github: GhClient(runner: runner), diagnostics: DiagnosticLog(defaults: defaults))
+        await failed.refresh()
+        XCTAssertEqual(failed.refreshStatus, "Refresh failed")
+        XCTAssertNil(failed.lastRefreshed)
+        XCTAssertNotNil(failed.lastAttempt)
+        let saved = DiagnosticLog(defaults: defaults)
+        XCTAssertEqual(saved.entries.first?.isFailure, true)
+        XCTAssertFalse(saved.entries.contains { $0.message.contains("private-token") })
+
+        let model = GittyViewModel(
+            github: StaticGitHub(pullRequests: []),
+            notifications: RecordingNotificationDeliverer(),
+            snapshots: StaticSnapshotStore(snapshot: NotificationSnapshot(pullRequests: [])),
+            diagnostics: saved
+        )
+        await model.refresh(automatic: true)
+        XCTAssertEqual(model.refreshStatus, "Up to date")
+        XCTAssertTrue(model.diagnostics.entries.first?.message.contains("Showing 0 of 0") == true)
+        XCTAssertTrue(model.diagnostics.entries.contains { $0.message.contains("Automatic") })
+        model.clearDiagnostics()
+        XCTAssertTrue(DiagnosticLog(defaults: defaults).entries.isEmpty)
+        XCTAssertNotNil(model.lastRefreshed)
+    }
+
+    func testDiagnosticsKeepNewestEvents() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var log = DiagnosticLog(defaults: defaults)
+        for index in 0...DiagnosticLog.limit { log.record(String(index)) }
+        let saved = DiagnosticLog(defaults: defaults)
+        XCTAssertEqual(saved.entries.count, DiagnosticLog.limit)
+        XCTAssertEqual(saved.entries.first?.message, String(DiagnosticLog.limit))
+        XCTAssertEqual(saved.entries.last?.message, "1")
     }
 
     private func makePullRequest(
